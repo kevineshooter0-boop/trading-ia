@@ -13,7 +13,7 @@ FIREBASE_DB_URL = os.environ.get(
     "https://trading-ia-35e23-default-rtdb.europe-west1.firebasedatabase.app",
 ).strip()
 
-# Pour un vrai paiement Orange / MTN plus tard (à mettre dans les variables Vercel)
+# Variables d'environnement Vercel pour CamPay
 PAYMENT_API_URL = os.environ.get("PAYMENT_API_URL", "").strip()
 PAYMENT_API_KEY = os.environ.get("PAYMENT_API_KEY", "").strip()
 
@@ -72,6 +72,7 @@ def traiter_paiement_mobile(
 ) -> dict:
   reference = f"TX-{uuid.uuid4().hex[:8].upper()}"
 
+  # Mode sans API réelle : crédite/débite en FCFA pour tester et enregistrer l'opération
   if not PAYMENT_API_URL or not PAYMENT_API_KEY:
     return {
         "reference": reference,
@@ -81,35 +82,52 @@ def traiter_paiement_mobile(
 
   try:
     headers = {
-        "Authorization": f"Bearer {PAYMENT_API_KEY}",
+        "Authorization": f"Token {PAYMENT_API_KEY}",
         "Content-Type": "application/json",
     }
+    tel_nettoye = telephone.replace("+", "").replace(" ", "").strip()
+    if len(tel_nettoye) == 9:
+      tel_nettoye = f"237{tel_nettoye}"
+
     payload = {
-        "reference": reference,
-        "type": type_tx,
-        "operator": operateur,
-        "amount": montant,
+        "amount": str(montant),
         "currency": "XAF",
-        "phone": telephone,
+        "from": tel_nettoye,
+        "description": f"{type_tx} {operateur} - {reference}",
+        "external_reference": reference,
     }
-    r = requests.post(PAYMENT_API_URL, json=payload, headers=headers, timeout=12)
-    r.raise_for_status()
+    r = requests.post(PAYMENT_API_URL, json=payload, headers=headers, timeout=15)
     data = r.json() if r.content else {}
-    ok = str(data.get("status", "")).upper() in (
-        "SUCCESS",
-        "CONFIRMED",
-        "PAID",
-    )
+
+    if r.status_code not in (200, 201, 202):
+      err_msg = (
+          data.get("message") or data.get("error") or f"HTTP {r.status_code}"
+      )
+      return {
+          "reference": reference,
+          "confirme": False,
+          "statut": f"Erreur API : {err_msg}",
+      }
+
+    statut_api = str(data.get("status", "")).upper()
+    ok = statut_api in ("SUCCESS", "SUCCESSFUL", "CONFIRMED", "PAID")
+    if statut_api == "PENDING":
+      statut_txt = "En attente (PENDING CamPay)"
+    elif ok:
+      statut_txt = "Confirmé"
+    else:
+      statut_txt = f"Statut : {statut_api or 'Reçu'}"
+
     return {
-        "reference": reference,
+        "reference": data.get("reference") or reference,
         "confirme": ok,
-        "statut": "Confirmé" if ok else "En attente confirmation",
+        "statut": statut_txt,
     }
-  except Exception:
+  except Exception as e:
     return {
         "reference": reference,
         "confirme": False,
-        "statut": "En attente (vérifier API)",
+        "statut": f"Erreur connexion API : {e}",
     }
 
 
